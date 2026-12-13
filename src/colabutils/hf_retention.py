@@ -61,14 +61,16 @@ def select_prune_candidates(
     *,
     run_prefix: str = "runs",
     milestone_shards: Iterable[int],
-    keep_latest_count: int = 1,
+    keep_latest_count: int = 5,
     required_files: Sequence[str] = DEFAULT_V2_REQUIRED_FILES,
 ) -> tuple[list[str], list[str]]:
     """Compute ``(keep_dirs, prune_dirs)`` under ``run_prefix``.
 
     - Always preserves every complete shard in ``milestone_shards``.
-    - Always preserves the ``keep_latest_count`` highest complete shards (resume safety).
-    - Marks both non-milestone intermediate shards AND incomplete/truncated shard dirs for pruning.
+    - Always preserves the ``keep_latest_count`` highest complete shards (default 5 = dense
+      ~500M-token rolling safety frontier behind the curve).
+    - Marks both non-milestone historical shards beyond the rolling window AND
+      incomplete/truncated shard dirs for pruning.
     """
     file_set = set(repo_files)
     prefix = run_prefix.rstrip("/")
@@ -94,7 +96,7 @@ def prune_hf_checkpoints(
     token: str,
     run_prefix: str = "runs",
     milestone_shards: Iterable[int],
-    keep_latest_count: int = 1,
+    keep_latest_count: int = 5,
     squash_history: bool = False,
     dry_run: bool = True,
 ) -> dict[str, object]:

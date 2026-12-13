@@ -95,12 +95,13 @@ colabutils watch \
   --local-progress ./logs/PROGRESS.json
 
 # 7. Audit (dry-run) or execute sparse milestone pruning on a private HF checkpoint repo
+#    (keeps dense rolling frontier of last 5 shards + historical milestones)
 colabutils prune-hf \
   --repo myorg/my-private-checkpoints \
   --prefix runs/my_experiment \
   --token-file ~/.hf_token \
   --milestones 23,28,31,36,42,47,52 \
-  --keep-latest 1
+  --keep-latest 5
 # Add --execute --squash to apply deletion and reclaim storage
 ```
 

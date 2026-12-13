@@ -56,3 +56,19 @@ def test_select_prune_candidates_keeps_milestones_and_latest_prunes_truncated() 
         f"{PREFIX}/shard_44/v2_step_20104_abcd1234",
         f"{PREFIX}/shard_46/v2_step_20872_deadbeef",
     ]
+
+
+def test_select_prune_candidates_default_keeps_dense_5_shard_rolling_frontier() -> None:
+    files = []
+    for sh in range(41, 50):  # 41..49 complete (9 shards)
+        files.extend(_make_complete_files(sh, 18000 + sh * 384))
+    keep, prune = select_prune_candidates(
+        files,
+        run_prefix=PREFIX,
+        milestone_shards=[42, 47],
+    )
+    # Keeps milestone 42 + dense rolling last 5 shards (45, 46, 47, 48, 49)
+    kept_nums = [int(d.split("shard_")[1].split("/")[0]) for d in keep]
+    pruned_nums = [int(d.split("shard_")[1].split("/")[0]) for d in prune]
+    assert kept_nums == [42, 45, 46, 47, 48, 49]
+    assert pruned_nums == [41, 43, 44]

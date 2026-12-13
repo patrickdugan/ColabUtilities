@@ -254,7 +254,12 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Comma-separated milestone shard numbers to preserve",
     )
-    p_hf.add_argument("--keep-latest", type=int, default=1, help="Always preserve latest N complete shards")
+    p_hf.add_argument(
+        "--keep-latest",
+        type=int,
+        default=5,
+        help="Keep dense rolling frontier of latest N complete shards (default 5)",
+    )
     p_hf.add_argument("--execute", action="store_true", help="Actually delete (default is safe dry-run)")
     p_hf.add_argument("--squash", action="store_true", help="Call super_squash_history after deleting")
     p_hf.set_defaults(func=_cmd_prune_hf)
