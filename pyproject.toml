@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "colabutils"
+version = "0.1.0"
+description = "Resilient Google Colab CLI utilities for long-running GPU/TPU/CPU jobs: proxy-JWT WebSocket keepalive, multi-tier slot fishing, CU floor guards, passive re-attach, OAuth retry patching, and sparse HF checkpoint retention."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = []
+
+[project.optional-dependencies]
+hf = ["huggingface-hub>=0.25"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+colabutils = "colabutils.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
