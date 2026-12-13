@@ -299,6 +299,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(line_buffering=True)
+            except Exception:
+                pass
     ap = build_parser()
     args = ap.parse_args(list(argv) if argv is not None else None)
     return int(args.func(args))
