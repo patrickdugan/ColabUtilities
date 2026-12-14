@@ -19,9 +19,11 @@ from colabutils.hf_retention import (
     select_prune_candidates,
 )
 from colabutils.passive_watcher import download_file_readonly, probe_kernel_idle, watch_until_done
+from colabutils.remote_entry import render_streaming_entry
 from colabutils.supervisor import (
     SessionOutcome,
     UploadSpec,
+    detect_ipython_failure,
     looks_like_ws_disconnect,
     run_multi_session_loop,
     run_resilient_session,
@@ -47,6 +49,7 @@ __all__ = [
     "SessionOutcome",
     "UploadSpec",
     "check_online",
+    "detect_ipython_failure",
     "download_file_readonly",
     "find_colab_cli_python",
     "find_complete_shards",
@@ -62,6 +65,7 @@ __all__ = [
     "prune_hf_checkpoints",
     "query_usage",
     "refresh_session_proxy_token",
+    "render_streaming_entry",
     "resolve_colab_bin",
     "run_multi_session_loop",
     "run_resilient_session",

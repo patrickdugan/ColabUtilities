@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -56,10 +57,43 @@ class UploadSpec:
         return cls(local_path=Path(local_s.strip()), remote_path=remote_s.strip())
 
 
+_IPYTHON_SYSEXIT_RE = re.compile(r"(?m)^SystemExit:\s*(.*)$")
+_IPYTHON_TRACEBACK_RE = re.compile(r"(?m)^Traceback \(most recent call last\):")
+_IPYTHON_DASHED_ERR_RE = re.compile(
+    r"(?m)^-{4,}\s*\n([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Interrupt))\b"
+)
+_IPYTHON_EXC_BANNER = "An exception has occurred, use %tb to see the full traceback."
+_CLEAN_WATCH_REASONS: frozenset[str] = frozenset({"kernel_idle", "assignments_zero", "session_not_found"})
+
+
 def looks_like_ws_disconnect(output_text: str) -> bool:
     """Return True if `colab exec` exited due to a proxy JWT / WebSocket disconnect."""
     lower = output_text.lower()
     return any(pat in lower for pat in _WS_DROP_PATTERNS)
+
+
+def detect_ipython_failure(output_text: str) -> str | None:
+    """Detect failures swallowed by IPython when `colab exec -f` still exits rc=0.
+
+    `colab exec -f entry.py` executes inside IPython, where `sys.exit(1)` or an uncaught
+    exception can print a traceback / `SystemExit: 1` while the CLI process itself exits 0.
+    Returns a human-readable failure reason, or ``None`` if no IPython failure was observed.
+    """
+    m_exit = _IPYTHON_SYSEXIT_RE.search(output_text)
+    if m_exit:
+        val = m_exit.group(1).strip()
+        if val not in ("", "0", "None"):
+            return f"SystemExit: {val}"
+    if _IPYTHON_TRACEBACK_RE.search(output_text):
+        return "Python traceback in IPython output"
+    m_dash = _IPYTHON_DASHED_ERR_RE.search(output_text)
+    if m_dash:
+        return f"IPython {m_dash.group(1)}"
+    if _IPYTHON_EXC_BANNER in output_text:
+        if m_exit and m_exit.group(1).strip() in ("", "0", "None"):
+            return None
+        return "IPython exception banner detected"
+    return None
 
 
 def upload_file(
@@ -159,6 +193,14 @@ class SessionOutcome:
     fell_back_to_watch: bool
     watch_reason: str | None
     elapsed_s: float
+    failure_reason: str | None = None
+    stopped_session: bool = False
+
+    @property
+    def succeeded(self) -> bool:
+        return (self.exec_returncode == 0 and self.failure_reason is None) or (
+            self.fell_back_to_watch and self.watch_reason in _CLEAN_WATCH_REASONS
+        )
 
 
 def run_resilient_session(
@@ -176,6 +218,7 @@ def run_resilient_session(
     stale_polls_before_probe: int = 4,
     max_wall_s: float | None = 79200.0,
     stop_on_exit: bool = True,
+    stop_on_failure: bool = False,
     colab_bin: str | Path | None = None,
     log: Callable[[str], None] = print,
 ) -> SessionOutcome:
@@ -185,6 +228,10 @@ def run_resilient_session(
     the paired `ws_keepalive` child keeps the Colab container alive via 40m-rotating read-only
     `iopub` WebSocket connections while this supervisor transitions smoothly into passive
     progress watching (`watch_until_done`) rather than killing the live remote workload.
+
+    By default (``stop_on_failure=False``), a failed run (including IPython-swallowed
+    ``SystemExit`` or tracebacks where `colab exec` still exits 0) will **never** auto-stop
+    the Colab session so scarce GPU/TPU slots are preserved for inspection and relaunch.
     """
     entry = Path(entry_script)
     if not entry.is_file():
@@ -222,6 +269,9 @@ def run_resilient_session(
     ws_fh = None
     fell_back = False
     watch_reason: str | None = None
+    failure_reason: str | None = None
+    hit_wall = False
+    stopped = False
     rc = -1
 
     try:
@@ -254,6 +304,7 @@ def run_resilient_session(
             if len(tail_lines) > 80:
                 tail_lines.pop(0)
             if max_wall_s is not None and (time.monotonic() - t0) >= max_wall_s:
+                hit_wall = True
                 log(
                     f"[{_ts()}] [supervisor] Reached max_wall_s={max_wall_s:.0f}s; "
                     "terminating local exec client."
@@ -264,7 +315,21 @@ def run_resilient_session(
         tail_blob = "\n".join(tail_lines)
         log(f"[{_ts()}] [supervisor] colab exec exited rc={rc} after {(time.monotonic() - t0) / 60.0:.1f}m")
 
-        if rc != 0 and looks_like_ws_disconnect(tail_blob) and remote_progress_path and local_progress_path:
+        if rc == 0:
+            ipy_err = detect_ipython_failure(tail_blob)
+            if ipy_err is not None:
+                failure_reason = ipy_err
+                rc = 1
+                log(
+                    f"[{_ts()}] [supervisor] Detected IPython-swallowed failure ({ipy_err}) "
+                    "despite colab exec rc=0; treating run as failed (rc=1)."
+                )
+        elif (
+            not hit_wall
+            and looks_like_ws_disconnect(tail_blob)
+            and remote_progress_path
+            and local_progress_path
+        ):
             fell_back = True
             log(
                 f"[{_ts()}] [supervisor] Detected proxy JWT / WS disconnect while ws_keepalive protects VM; "
@@ -281,6 +346,8 @@ def run_resilient_session(
                 log=log,
             )
             log(f"[{_ts()}] [supervisor] Passive watch completed with reason={watch_reason}")
+        elif not hit_wall:
+            failure_reason = detect_ipython_failure(tail_blob) or f"colab exec exited rc={rc}"
     finally:
         if ws_proc is not None:
             try:
@@ -296,8 +363,22 @@ def run_resilient_session(
                 ws_fh.close()
             except Exception:
                 pass
-        if stop_on_exit:
-            stop_session(config_path, session_name, colab_bin=colab_bin, log=log)
+        succeeded = (
+            hit_wall
+            or (rc == 0 and failure_reason is None)
+            or (fell_back and watch_reason in _CLEAN_WATCH_REASONS)
+        )
+        already_gone = watch_reason in {"assignments_zero", "session_not_found"}
+        if stop_on_exit and not already_gone:
+            if succeeded or stop_on_failure:
+                stopped = stop_session(config_path, session_name, colab_bin=colab_bin, log=log)
+            else:
+                log(
+                    f"[{_ts()}] [supervisor] Run failed ({failure_reason or f'rc={rc}'}); "
+                    f"HOLDING live session '{session_name}' (stop_on_failure=False) "
+                    "so you can inspect logs and relaunch without losing the accelerator. "
+                    "Pass --stop-on-failure to auto-stop on errors."
+                )
 
     return SessionOutcome(
         session_name=session_name,
@@ -305,6 +386,8 @@ def run_resilient_session(
         fell_back_to_watch=fell_back,
         watch_reason=watch_reason,
         elapsed_s=time.monotonic() - t0,
+        failure_reason=failure_reason,
+        stopped_session=stopped,
     )
 
 
@@ -325,6 +408,8 @@ def run_multi_session_loop(
     local_progress_path: str | Path | None = None,
     max_wall_s: float | None = 79200.0,
     stop_on_exit: bool = True,
+    stop_on_failure: bool = False,
+    continue_on_failure: bool = False,
     should_continue: Callable[[], bool] | None = None,
     colab_bin: str | Path | None = None,
     log: Callable[[str], None] = print,
@@ -370,8 +455,16 @@ def run_multi_session_loop(
             local_progress_path=local_progress_path,
             max_wall_s=max_wall_s,
             stop_on_exit=stop_on_exit,
+            stop_on_failure=stop_on_failure,
             colab_bin=colab_bin,
             log=log,
         )
         outcomes.append(outcome)
+        if not outcome.succeeded and not continue_on_failure:
+            log(
+                f"[{_ts()}] [loop] Session {alloc.session_name} failed "
+                f"({outcome.failure_reason or f'rc={outcome.exec_returncode}'}); "
+                "stopping loop so the failure does not burn further sessions."
+            )
+            break
     return outcomes

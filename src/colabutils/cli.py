@@ -12,6 +12,7 @@ from colabutils.auth_patch import is_auth_patched, locate_colab_auth_py, patch_a
 from colabutils.fisher import DEFAULT_GPU_TIER, fish_once, fish_until_allocated, parse_tier
 from colabutils.hf_retention import prune_hf_checkpoints
 from colabutils.passive_watcher import watch_until_done
+from colabutils.remote_entry import render_streaming_entry
 from colabutils.supervisor import UploadSpec, run_multi_session_loop, run_resilient_session
 from colabutils.usage import query_usage
 from colabutils.ws_keepalive import run_ws_keepalive
@@ -137,9 +138,28 @@ def _cmd_prune_hf(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_make_entry(args: argparse.Namespace) -> int:
+    code = render_streaming_entry(
+        args.cmd,
+        log_path=args.log_path,
+        tail_lines=args.tail_lines,
+        banner=args.banner,
+    )
+    if args.out:
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(code, encoding="utf-8")
+        print(f"Wrote streaming entry script: {out_p}")
+    else:
+        print(code, end="")
+    return 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     uploads = [UploadSpec.parse(u) for u in (args.upload or [])]
     if args.session:
+        # Attached existing sessions default to HOLD unless --stop-on-success is requested.
+        stop_on_exit = bool(args.stop_on_success) and not bool(args.keep_session)
         outcome = run_resilient_session(
             args.config,
             args.session,
@@ -150,10 +170,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
             remote_progress_path=args.remote_progress,
             local_progress_path=args.local_progress,
             max_wall_s=args.max_wall_hours * 3600.0 if args.max_wall_hours > 0 else None,
-            stop_on_exit=not args.keep_session,
+            stop_on_exit=stop_on_exit,
+            stop_on_failure=bool(args.stop_on_failure),
             colab_bin=args.colab_bin,
         )
-        return 0 if (outcome.exec_returncode == 0 or outcome.fell_back_to_watch) else outcome.exec_returncode
+        return 0 if outcome.succeeded else (outcome.exec_returncode or 1)
 
     specs = parse_tier(args.tier) if args.tier else list(DEFAULT_GPU_TIER)
     outcomes = run_multi_session_loop(
@@ -172,9 +193,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         local_progress_path=args.local_progress,
         max_wall_s=args.max_wall_hours * 3600.0 if args.max_wall_hours > 0 else None,
         stop_on_exit=not args.keep_session,
+        stop_on_failure=bool(args.stop_on_failure),
         colab_bin=args.colab_bin,
     )
-    return 0 if outcomes else 1
+    return 0 if (outcomes and all(o.succeeded for o in outcomes)) else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -298,7 +320,49 @@ def build_parser() -> argparse.ArgumentParser:
         help="Recycle wall limit (0 = unlimited)",
     )
     p_run.add_argument("--keep-session", action="store_true", help="Do not call `colab stop` on exit")
+    p_run.add_argument(
+        "--stop-on-success",
+        action="store_true",
+        help="When attaching to an existing --session, stop it after clean exit (default: hold)",
+    )
+    p_run.add_argument(
+        "--stop-on-failure",
+        action="store_true",
+        help="Also call `colab stop` when the remote script fails (default: hold live VM for inspection)",
+    )
     p_run.set_defaults(func=_cmd_run)
+
+    p_entry = sub.add_parser(
+        "make-entry",
+        help="Generate an IPython-safe 0-VRAM streaming entry wrapper for `colab exec -f`",
+    )
+    p_entry.add_argument(
+        "--cmd",
+        required=True,
+        help="Remote command to run (e.g. 'python -u /content/worker.py')",
+    )
+    p_entry.add_argument(
+        "--out",
+        default=None,
+        help="Output path for generated entry script (default: stdout)",
+    )
+    p_entry.add_argument(
+        "--log-path",
+        default="/content/job_stream.log",
+        help="Remote log file to tee output into",
+    )
+    p_entry.add_argument(
+        "--tail-lines",
+        type=int,
+        default=40,
+        help="Lines printed to iopub on failure (default 40)",
+    )
+    p_entry.add_argument(
+        "--banner",
+        default="COLABUTILS_ENTRY",
+        help="Marker prefix for launch/exit lines",
+    )
+    p_entry.set_defaults(func=_cmd_make_entry)
 
     return ap
 

@@ -121,7 +121,7 @@ def fish_once(
     env = dict(os.environ)
     env["COLAB_CLI_REQUEST_TIMEOUT"] = str(int(request_timeout_s))
     env["COLAB_CLI_ASSIGN_RETRIES"] = str(max(0, int(assign_retries)))
-    env["COLAB_CLI_RETRY_BACKOFF"] = "1"
+    env["COLAB_CLI_RETRY_BACKOFF"] = "0" if int(assign_retries) <= 0 else "1"
     exe = resolve_colab_bin(colab_bin)
 
     for spec in specs:
